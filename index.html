@@ -168,6 +168,19 @@
   .hor-mas select{width:100%;padding:9px;border:1.5px solid var(--line);border-radius:8px;
     font-family:'Inter',sans-serif;font-size:13px;background:#fff;}
 
+  /* ── Marcas que se quedaron sin subir ── */
+  .rescate{border:1.5px solid #F59E0B;background:#FFFBEB;border-radius:12px;
+    padding:13px 14px;margin:14px 0;}
+  .rescate-tit{font-size:14px;font-weight:800;color:#92400E;}
+  .rescate-txt{font-size:12px;line-height:1.45;color:#78350F;margin:4px 0 9px;}
+  .rescate-fila{display:flex;justify-content:space-between;gap:8px;font-size:12px;
+    font-weight:600;color:#78350F;padding:4px 0;border-top:1px solid #FDE9C8;}
+  .rescate-fila span{font-weight:400;color:#A16207;}
+  .rescate-btn{width:100%;margin-top:10px;padding:11px;border:none;border-radius:10px;
+    background:#B45309;color:#fff;font-family:'Inter',sans-serif;font-size:13.5px;
+    font-weight:800;cursor:pointer;}
+  .rescate-btn:disabled{opacity:.6;cursor:default;}
+
   /* ── Amanecida: quien cierra su turno al día siguiente ── */
   .ama-caja{margin:14px 0 4px;padding:13px 14px;border:1.5px solid var(--line);border-radius:12px;}
   .ama-fila{display:flex;align-items:center;gap:12px;}
@@ -493,7 +506,7 @@
 
   <!-- TAB HISTORIAL -->
   <div class="contenido tab-cont" id="tab-historial" style="display:none">
-    <div class="paso-label">Marcas de hoy</div>
+    <!-- El titulo lo pone renderHistorial, no va aqui tambien -->
     <div id="historial-lista"></div>
   </div>
 
@@ -803,10 +816,18 @@ async function cargarEstadoHoy(){
       if(res.esSupervisor) cargarSolicitudesAmanecida();
       sesion.jornadaNocturna = !!res.jornadaNocturna;
       sesion.fechaJornada = res.fechaJornada || '';
-      // Si el servidor detecta una jornada abierta de otro dia y el telefono
-      // no la tiene (reinstalo, cambio de equipo), se restaura aqui.
-      if(res.jornadaNocturna && res.fechaJornada && !leerJornada()){
-        abrirJornada(res.fechaJornada, res.marcaciones && res.marcaciones.ingreso_turno || '');
+      // El servidor avisa que la jornada que este telefono tenia abierta ya
+      // vencio (por ejemplo, anoche no se marco la salida). Se suelta, para
+      // que la entrada de hoy abra una jornada nueva y no quede bloqueada.
+      if(res.jornadaVencida) cerrarJornada();
+      // Si el servidor dice que la jornada en curso es de otro dia (turno de
+      // noche) y el telefono no la tiene, o tiene anotada otra fecha, se
+      // alinea con el servidor: el es quien sabe en que fila van las marcas.
+      if(res.jornadaNocturna && res.fechaJornada){
+        const jLoc = leerJornada();
+        if(!jLoc || jLoc.fecha !== res.fechaJornada){
+          abrirJornada(res.fechaJornada, res.marcaciones && res.marcaciones.ingreso_turno || '');
+        }
       }
       // Si el servidor ya ve la salida marcada, la jornada se cierra
       if(res.marcaciones && res.marcaciones.salida_turno) cerrarJornada();
@@ -842,9 +863,13 @@ function actualizarUI(){
     var amanecida = esAmanecida() || (sesion&&sesion.jornadaNocturna);
     if(amanecida){
       var fj=(jLocal&&jLocal.fecha)||(sesion&&sesion.fechaJornada)||'ayer';
+      // Si todavia no marco su entrada, no se le dice "no vuelvas a marcarla"
+      var yaEntro = !!horasMarcadas.ingreso_turno;
       turnoEl.innerHTML='🌙 '+(t||'Turno nocturno')+
         '<div style="font-size:12px;font-weight:600;color:#7C3AED;margin-top:2px">'+
-        'Sigues en la jornada del '+formatoDia(fj)+' — no vuelvas a marcar entrada</div>';
+        (yaEntro ? 'Sigues en la jornada del '+formatoDia(fj)+' — no vuelvas a marcar entrada'
+                 : 'Turno de noche del '+formatoDia(fj)+' — tus marcas van a esa jornada')+
+        '</div>';
       turnoEl.style.color='#7C3AED';
     }
     else if(!t||t===''){turnoEl.textContent='Turno no planificado';turnoEl.style.color='var(--gris)';}
@@ -1153,6 +1178,9 @@ document.getElementById('btn-confirmar').addEventListener('click',async()=>{
     id:sesion.id, nombre:sesion.nombre, tipo:tipoActual,
     fecha:fechaDeLaMarca, hora:horaMarca,
     fechaJornada:fechaDeLaMarca,   // el servidor no tiene que adivinar
+    // El dia del calendario en que se toco el boton. Con esto el servidor
+    // distingue "02:00 de la madrugada, turno de anoche" de "02:00 de hoy".
+    fechaReal:fechaHoy(),
     lat, lng, foto:fotoBase64,
     _localId: Date.now()+'_'+Math.random().toString(36).slice(2,7)
   };
@@ -1167,10 +1195,18 @@ document.getElementById('btn-confirmar').addEventListener('click',async()=>{
   // La salida de turno CIERRA la jornada
   if(tipoActual==='salida_turno') cerrarJornada();
 
-  // Guardar YA en la UI y en la cola local CON la foto incluida
+  // Guardar YA en la UI y en la cola local CON la foto incluida.
+  // El historial se escribe SIEMPRE: es la prueba de "yo si marque".
   horasMarcadas[tipoActual]=marca.hora;
-  encolarMarca(marca);
+  const quedoEnCola = encolarMarca(marca);
   registrarEnHistorial(marca);
+  if(!quedoEnCola){
+    marcarHistorial(marca._localId,'pendiente',
+      'No cupo en el teléfono: usa "Subir estas" en Historial');
+    alert('⚠ Tu marca se registró pero el teléfono no tiene espacio para guardarla.\n\n' +
+          'Ve a Historial y toca el botón amarillo para subirla ahora, ' +
+          'o avisa a tu supervisor.');
+  }
   ubicacionActual=null;
   actualizarUI();
   reconstruirCrono();
@@ -1194,6 +1230,7 @@ function guardarHistorial(h){
 function registrarEnHistorial(m){
   const h=leerHistorial();
   h.push({ localId:m._localId, tipo:m.tipo, fecha:m.fecha, hora:m.hora,
+           fechaReal:m.fechaReal||'',
            gps:!!(m.lat&&m.lng), foto:!!m.foto, estado:'pendiente', detalle:'' });
   guardarHistorial(h);
 }
@@ -1205,25 +1242,55 @@ function marcarHistorial(localId, estado, detalle){
   guardarHistorial(h);
 }
 function leerCola(){try{return JSON.parse(localStorage.getItem(claveCola())||'[]');}catch(e){return [];}}
+/* Guarda la cola. Devuelve true solo si de verdad quedo guardada.
+   Antes esto fallaba en silencio: cuando el telefono se quedaba sin espacio,
+   la marca desaparecia de la cola, el historial seguia diciendo "pendiente"
+   y nadie se enteraba hasta que faltaba la asistencia. */
 function guardarCola(c){
   try{
     localStorage.setItem(claveCola(),JSON.stringify(c));
+    return true;
   }catch(e){
-    // Almacenamiento lleno: conservar solo las 20 marcas mas recientes
+    // Sin espacio: primero se sueltan las fotos, que es lo que pesa.
+    // Vale mil veces mas una marca sin foto que una marca perdida.
     try{
-      const recortada=c.slice(-20);
-      localStorage.setItem(claveCola(),JSON.stringify(recortada));
-      mostrarToast('Espacio limitado: se conservaron las ultimas 20 marcas.','error');
-    }catch(e2){ console.error('No se pudo guardar la cola',e2); }
+      const sinFoto = c.map(m => {
+        const copia = Object.assign({}, m);
+        if(copia.foto){ copia.foto = null; copia.fotoPerdida = true; }
+        return copia;
+      });
+      localStorage.setItem(claveCola(),JSON.stringify(sinFoto));
+      mostrarToast('Poco espacio en el teléfono: tus marcas se guardaron sin foto.','error');
+      return true;
+    }catch(e2){
+      // Ni sin fotos entra: se conservan las 20 ultimas, tambien sin foto
+      try{
+        const corta = c.slice(-20).map(m => {
+          const copia = Object.assign({}, m);
+          copia.foto = null; copia.fotoPerdida = true;
+          return copia;
+        });
+        localStorage.setItem(claveCola(),JSON.stringify(corta));
+        mostrarToast('Espacio lleno: se conservaron las últimas 20 marcas, sin foto.','error');
+        return true;
+      }catch(e3){
+        console.error('No se pudo guardar la cola',e3);
+        return false;
+      }
+    }
   }
 }
+
+/* Devuelve true si la marca quedo en la cola. Si no, hay que decirlo fuerte:
+   esa marca solo existe en el historial y habra que rescatarla. */
 function encolarMarca(m){
   const c=leerCola();
   // La foto SE GUARDA con la marca (~22KB). Asi, si el colaborador cierra
   // la app antes de sincronizar, la marca sube despues CON su foto.
   c.push(m);
-  guardarCola(c);
+  const ok = guardarCola(c);
   actualizarSyncAviso();
+  return ok;
 }
 
 let sincronizando=false;   // evita que dos sincronizaciones corran a la vez
@@ -1340,6 +1407,50 @@ setInterval(()=>{
 }, 60000);
 
 // ── HISTORIAL ──
+/* Marcas que el historial da por pendientes pero que ya nadie va a subir,
+   porque no estan en la cola de envio. Son las que se perdieron. */
+function marcasHuerfanas(){
+  const enCola = {};
+  leerCola().forEach(m => { if(m._localId) enCola[m._localId] = true; });
+  return leerHistorial().filter(x =>
+    x.estado === 'pendiente' && x.localId && !enCola[x.localId]);
+}
+
+/* Las sube con lo que quedo: fecha, hora y tipo. Sin foto ni GPS, porque
+   eso se perdio con la cola. El supervisor las ve rotuladas y las confirma. */
+async function recuperarHuerfanas(){
+  const lista = marcasHuerfanas();
+  if(!lista.length) return;
+
+  const btn = document.getElementById('btn-rescate');
+  if(btn){ btn.disabled = true; btn.textContent = 'Subiendo…'; }
+
+  try{
+    const res = await api({
+      accion:'recuperar_marcas', id:sesion.id, nombre:sesion.nombre,
+      marcas: lista.map(x => ({ localId:x.localId, tipo:x.tipo,
+                                fecha:x.fecha, hora:x.hora, fechaJornada:x.fecha,
+                                fechaReal:x.fechaReal||'' }))
+    });
+    if(!res || !res.ok){
+      if(btn){ btn.disabled=false; btn.textContent='Subir estas '+lista.length; }
+      mostrarToast((res&&res.error)||'No se pudieron subir','error');
+      return;
+    }
+    (res.resultados||[]).forEach(r => {
+      if(r.ok) marcarHistorial(r.localId, 'sincronizada',
+                               r.yaEstaba ? 'Ya estaba registrada' : 'Recuperada del teléfono');
+      else     marcarHistorial(r.localId, 'fallida', r.error || 'No se pudo recuperar');
+    });
+    mostrarToast('✓ ' + res.mensaje, 'exito');
+    await cargarEstadoHoy();
+    renderHistorial();
+  }catch(e){
+    if(btn){ btn.disabled=false; btn.textContent='Subir estas '+lista.length; }
+    mostrarToast('Sin conexión. Intenta cuando tengas señal.','error');
+  }
+}
+
 function renderHistorial(){
   const cont=document.getElementById('historial-lista');
   const cola=leerCola();
@@ -1354,6 +1465,26 @@ function renderHistorial(){
     const color=hora?(pendSet[tipo]?'#92400E':'#166534'):'#767676';
     html+='<div class="opcion-item"><span>'+c.ico+' '+c.txt+'</span><span class="val" style="color:'+color+'">'+(hora?hora.substring(0,5)+' · '+estado:estado)+'</span></div>';
   });
+
+  /* HUERFANAS: el historial dice "pendiente" pero ya no estan en la cola de
+     envio. Pasa cuando el telefono se queda sin espacio o el navegador borra
+     los datos del sitio: la marca se hizo, pero no quedo quien la suba.
+     Se pueden rescatar porque el historial guarda fecha, hora y tipo. */
+  const huerfanas = marcasHuerfanas();
+  if(huerfanas.length){
+    html+='<div class="rescate">' +
+      '<div class="rescate-tit">' + huerfanas.length +
+        (huerfanas.length===1 ? ' marca se quedó sin subir' : ' marcas se quedaron sin subir') + '</div>' +
+      '<div class="rescate-txt">Las marcaste, pero no llegaron al sistema. ' +
+        'Se pueden subir ahora: van sin foto ni ubicación y tu supervisor las confirma.</div>' +
+      huerfanas.slice(0,8).map(x =>
+        '<div class="rescate-fila">' + esc(CONFIG[x.tipo]?CONFIG[x.tipo].txt:x.tipo) +
+        '<span>' + esc(x.fecha) + ' ' + esc(String(x.hora).substring(0,5)) + '</span></div>').join('') +
+      (huerfanas.length>8 ? '<div class="rescate-fila">… y '+(huerfanas.length-8)+' más</div>' : '') +
+      '<button class="rescate-btn" id="btn-rescate" onclick="recuperarHuerfanas()">' +
+        'Subir estas ' + huerfanas.length + '</button>' +
+    '</div>';
+  }
 
   // Marcas que NO llegaron al servidor: nunca se ocultan
   const fallidas=hist.filter(x=>x.estado==='fallida'||x.estado==='rechazada');
@@ -1419,7 +1550,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-11-09-c';
+const APP_VERSION = '2026-11-16-a';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
