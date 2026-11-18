@@ -95,6 +95,12 @@
   .sem-btn{width:40px;height:40px;flex:0 0 auto;border:1.5px solid var(--line);background:var(--card);border-radius:10px;font-size:20px;font-weight:700;color:var(--dark);cursor:pointer;line-height:1;}
   .sem-btn:disabled{opacity:.35;cursor:default;}
   .sem-rango{flex:1 1 auto;text-align:center;font-size:13px;font-weight:700;color:var(--dark);}
+  .eq-fecha-cal{position:relative;flex:1 1 auto;display:flex;align-items:center;justify-content:center;gap:6px;
+    border:1.5px solid var(--line);border-radius:10px;background:var(--card);min-height:40px;padding:4px 8px;cursor:pointer;}
+  .eq-fecha-cal .sem-rango{flex:0 1 auto;}
+  .eq-cal-ico{font-size:16px;}
+  /* El input cubre toda la fecha, invisible: al tocar se abre el calendario nativo */
+  #eq-fecha-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;}
 
   .dia-card{display:flex;align-items:center;gap:12px;background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:8px;}
   .dia-card.hoy{border-color:var(--naranja);background:var(--naranja-light);}
@@ -287,6 +293,8 @@
   /* Bloqueo por permisos faltantes */
   #bloqueo-permiso{position:fixed;inset:0;background:rgba(10,10,10,0.9);display:none;
     align-items:center;justify-content:center;padding:24px;z-index:70;}
+  #bloqueo-sync{position:fixed;inset:0;background:rgba(10,10,10,0.94);display:none;
+    align-items:center;justify-content:center;padding:24px;z-index:80;}
   .bloqueo-card{background:var(--card);border-radius:18px;padding:24px 20px;max-width:360px;width:100%;text-align:center;}
   .bloqueo-ico{font-size:40px;margin-bottom:10px;}
   .bloqueo-titulo{font-size:18px;font-weight:800;color:var(--rojo);margin-bottom:10px;}
@@ -481,8 +489,17 @@
   <div class="contenido tab-cont" id="tab-equipo" style="display:none">
     <div class="sem-nav">
       <button class="sem-btn" onclick="moverDiaEquipo(-1)" aria-label="Día anterior">‹</button>
-      <div class="sem-rango" id="eq-fecha">Cargando…</div>
+      <!-- Tocar la fecha abre el calendario del teléfono: se elige el día directo -->
+      <label class="eq-fecha-cal" title="Elegir día en el calendario">
+        <span class="sem-rango" id="eq-fecha">Cargando…</span>
+        <span class="eq-cal-ico">📅</span>
+        <input type="date" id="eq-fecha-input" onchange="elegirFechaEquipo(this.value)" aria-label="Elegir día">
+      </label>
       <button class="sem-btn" onclick="moverDiaEquipo(1)" aria-label="Día siguiente">›</button>
+    </div>
+    <div style="text-align:center;margin:-4px 0 10px">
+      <button type="button" id="eq-btn-hoy" onclick="irAHoyEquipo()"
+        style="display:none;border:1.5px solid var(--line);background:var(--card);border-radius:999px;padding:5px 14px;font-size:12px;font-weight:700;color:var(--naranja);cursor:pointer">Volver a hoy</button>
     </div>
     <div class="eq-resumen" id="eq-resumen"></div>
     <div class="eq-filtros">
@@ -629,6 +646,20 @@
   </div>
 </div>
 
+<!-- BLOQUEO: MARCAS SIN SINCRONIZAR. Cubre toda la pantalla hasta que suban. -->
+<div id="bloqueo-sync">
+  <div class="bloqueo-card">
+    <div class="bloqueo-ico">⟳</div>
+    <div class="bloqueo-titulo" style="color:var(--naranja)">Tienes marcas sin sincronizar</div>
+    <div class="bloqueo-detalle" id="bsync-detalle" style="white-space:normal"></div>
+    <div id="bsync-estado" style="font-size:13px;font-weight:600;margin:10px 0;min-height:18px;"></div>
+    <button class="btn btn-primario" id="bsync-btn" onclick="sincronizarDesdeBloqueo()">Sincronizar ahora</button>
+    <div style="font-size:12px;color:var(--gris);margin-top:10px;line-height:1.5">
+      Necesitas señal o WiFi. No cierres la app.<br>Cuando terminen de subir podrás volver a marcar.
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 
 <script>
@@ -720,7 +751,9 @@ window.addEventListener('beforeunload', e => {
 });
 
 // ── SESIÓN GUARDADA ──
-try{const s=JSON.parse(localStorage.getItem('rappi_sesion')||'null');if(s&&s.id&&s.nombre){sesion=s;if(sesion.autorizado===false)sesion.autorizado=true;aplicarSesion();actualizarUI();mostrarPantalla('p-app');cargarEstadoHoy();procesarCola();}}catch(e){}
+try{const s=JSON.parse(localStorage.getItem('rappi_sesion')||'null');if(s&&s.id&&s.nombre){sesion=s;if(sesion.autorizado===false)sesion.autorizado=true;aplicarSesion();actualizarUI();mostrarPantalla('p-app');
+  // Se difiere: las variables de la cola se declaran mas abajo en este script
+  setTimeout(()=>{ cargarEstadoHoy(); procesarCola().then(()=>revisarSync(true)); },0);}}catch(e){}
 
 // ── LOGIN ──
 document.getElementById('btn-login').addEventListener('click',async()=>{
@@ -730,7 +763,7 @@ document.getElementById('btn-login').addEventListener('click',async()=>{
   const btn=document.getElementById('btn-login');btn.disabled=true;btn.textContent='Verificando…';limpiarMensajes();
   try{
     const res=await api({accion:'login',gmail,pin});
-    if(res.ok){sesion={id:res.id,nombre:res.nombre,dni:res.dni||'',gmail:gmail,fotoRef:res.fotoRef||'',tipoPersonal:res.tipoPersonal||'',autorizado:true,turnoHoy:res.turnoHoy||'',tieneHorario:res.tieneHorario||false,rol:res.rol||'COLABORADOR',esSupervisor:!!res.esSupervisor};localStorage.setItem('rappi_sesion',JSON.stringify(sesion));aplicarSesion();await cargarEstadoHoy();mostrarPantalla('p-app');procesarCola();}
+    if(res.ok){sesion={id:res.id,nombre:res.nombre,dni:res.dni||'',gmail:gmail,fotoRef:res.fotoRef||'',tipoPersonal:res.tipoPersonal||'',autorizado:true,turnoHoy:res.turnoHoy||'',tieneHorario:res.tieneHorario||false,rol:res.rol||'COLABORADOR',esSupervisor:!!res.esSupervisor};localStorage.setItem('rappi_sesion',JSON.stringify(sesion));aplicarSesion();await cargarEstadoHoy();mostrarPantalla('p-app');procesarCola().then(()=>revisarSync(true));}
     else if(res.requiereNuevaPass){
       document.getElementById('np-gmail').value=gmail;
       mostrarPantalla('p-nuevapass');
@@ -798,10 +831,35 @@ function aplicarSesion(){
 }
 
 // ── CARGA ESTADO HOY ──
+/* Marcas que este telefono ya hizo para una jornada y que el servidor puede
+   no tener todavia: las que siguen en la cola, y las recien subidas (el
+   servidor tarda unos segundos en devolverlas). Sin esto, al recargar la
+   pagina la marca "desaparecia" hasta un minuto despues. */
+const VENTANA_MARCA_RECIENTE_MS = 15*60*1000;
+function marcasLocalesDe(fecha){
+  const m = {};
+  if(!fecha) return m;
+  leerCola().forEach(x=>{ if(x && x.fecha===fecha && x.tipo && x.hora) m[x.tipo]=x.hora; });
+  const ahora = Date.now();
+  leerHistorial().forEach(x=>{
+    if(!x || x.fecha!==fecha || !x.tipo || !x.hora || m[x.tipo]) return;
+    if(x.estado!=='pendiente' && x.estado!=='sincronizada') return;
+    const ts = parseInt(String(x.localId||'').split('_')[0],10);
+    if(ts && (ahora-ts) <= VENTANA_MARCA_RECIENTE_MS) m[x.tipo]=x.hora;
+  });
+  return m;
+}
+
+let estadoSeq = 0;   // solo vale la respuesta de la ultima consulta
 async function cargarEstadoHoy(){
   if(!sesion)return;
+  const miSeq = ++estadoSeq;
   try{
-    const res=await api({accion:'estado_hoy',id:sesion.id,fecha:fechaJornada(),fechaJornada:fechaJornada()});
+    const fechaPedida = fechaJornada();
+    const res=await api({accion:'estado_hoy',id:sesion.id,fecha:fechaPedida,fechaJornada:fechaPedida});
+    // Una consulta vieja (por ejemplo, la que salio al abrir la camara) no
+    // puede pisar lo que se marco mientras tanto.
+    if(miSeq !== estadoSeq) return;
     if(res.ok){
       // Refrescar SIEMPRE los datos que vienen del servidor
       if(res.turnoHoy!==undefined) sesion.turnoHoy = res.turnoHoy || '';
@@ -842,6 +900,9 @@ async function cargarEstadoHoy(){
           if(h&&h!=='undefined'&&String(h).trim()!=='') horasMarcadas[t]=h;
         });
       }
+      // Lo que el telefono ya marco y el servidor aun no devuelve, se mantiene
+      const locales = marcasLocalesDe(res.fechaJornada || fechaPedida);
+      Object.keys(locales).forEach(t=>{ if(!horasMarcadas[t]) horasMarcadas[t]=locales[t]; });
       actualizarUI();
       reconstruirCrono();
     }
@@ -952,6 +1013,7 @@ function cerrarBloqueo(){ document.getElementById('bloqueo-permiso').style.displ
  */
 async function iniciarMarcacion(tipo){
   if(!sesion || !CONFIG[tipo]) return;
+  if(hayPendientesSync(true)){ mostrarBloqueoSync(); return; }   // primero sincroniza
 
   const btn=document.getElementById('btn-accion');
   const textoPrevio=document.getElementById('accion-texto').textContent;
@@ -990,6 +1052,7 @@ document.getElementById('btn-accion').addEventListener('click',()=>{
 /* ── Tocar un recuadro de abajo: permite marcar un paso salteado ── */
 function tocarPaso(tipo){
   if(!sesion || !CONFIG[tipo]) return;
+  if(hayPendientesSync(true)){ mostrarBloqueoSync(); return; }
 
   if(horasMarcadas[tipo]){
     mostrarToast(CONFIG[tipo].txt+' ya quedó registrado a las '+String(horasMarcadas[tipo]).substring(0,5),'exito');
@@ -1301,6 +1364,7 @@ async function procesarCola(){
   if(cola.length===0){actualizarSyncAviso();return;}
 
   sincronizando=true;
+  var huboSubida=false;
   try{
     const TAM_LOTE=10;
     let restantes=[...cola];
@@ -1349,9 +1413,85 @@ async function procesarCola(){
     if(restantes.length===0 && cola.length>0){
       mostrarToast('✓ '+cola.length+' marca'+(cola.length===1?'':'s')+' sincronizada'+(cola.length===1?'':'s'),'exito');
     }
+    if(restantes.length < cola.length) huboSubida = true;
   } finally {
     sincronizando=false;
     actualizarSyncAviso();
+  }
+  if(huboSubida) cargarEstadoHoy();   // confirmar con el servidor lo que se subio
+  revisarSync();
+}
+
+// ── BLOQUEO DE SINCRONIZACION ──
+/* Si el telefono tiene marcas que no llegaron al servidor (en cola o
+   perdidas de la cola), la app no deja seguir hasta subirlas. Asi todas
+   las marcas hechas quedan en el Sheet y las novedades salen completas. */
+function borradorPendiente(){
+  try{ return (sesion && sesion.esSupervisor) ? cuantosEnBorrador() : 0; }catch(e){ return 0; }
+}
+/* conBorrador: tambien cuentan las novedades que el supervisor anoto y no
+   cargo (si se quedan en el telefono, en el Sheet sale "no asistio"). */
+function hayPendientesSync(conBorrador){
+  if(!sesion) return false;
+  return leerCola().length > 0 || marcasHuerfanas().length > 0 ||
+         (conBorrador && borradorPendiente() > 0);
+}
+function textoPendientes(){
+  const lista = leerCola().map(m=>({tipo:m.tipo,fecha:m.fecha,hora:m.hora}))
+    .concat(marcasHuerfanas().map(m=>({tipo:m.tipo,fecha:m.fecha,hora:m.hora})));
+  const filas = lista.slice(0,8).map(m=>
+    '• '+((CONFIG[m.tipo]&&CONFIG[m.tipo].txt)||m.tipo)+' — '+formatoDia(m.fecha)+' '+String(m.hora||'').substring(0,5));
+  let html = '';
+  if(lista.length){
+    html += '<b>'+lista.length+(lista.length===1?' marca':' marcas')+'</b> hechas en este teléfono todavía no llegan al sistema:<br>'+
+            filas.join('<br>')+(lista.length>8?'<br>• … y '+(lista.length-8)+' más':'');
+  }
+  const nb = borradorPendiente();
+  if(nb){
+    html += (html?'<br><br>':'') + '<b>'+nb+(nb===1?' novedad anotada':' novedades anotadas')+
+            '</b> en Equipo que todavía no cargaste. Mientras no se carguen, en el Sheet esas personas salen sin asistencia.';
+  }
+  return html;
+}
+function mostrarBloqueoSync(){
+  const b=document.getElementById('bloqueo-sync');
+  document.getElementById('bsync-detalle').innerHTML=textoPendientes();
+  if(!sincronizando){
+    document.getElementById('bsync-btn').disabled=false;
+    document.getElementById('bsync-btn').textContent='Sincronizar ahora';
+  }
+  b.style.display='flex';
+}
+function ocultarBloqueoSync(){ document.getElementById('bloqueo-sync').style.display='none'; }
+function revisarSync(conBorrador){
+  if(!sesion){ ocultarBloqueoSync(); return; }
+  const visible = document.getElementById('bloqueo-sync').style.display==='flex';
+  if(hayPendientesSync(conBorrador===true || visible)) mostrarBloqueoSync();
+  else if(visible){
+    ocultarBloqueoSync();
+    mostrarToast('✓ Todo sincronizado. Ya puedes marcar.','exito');
+  }
+}
+async function sincronizarDesdeBloqueo(){
+  const btn=document.getElementById('bsync-btn'), est=document.getElementById('bsync-estado');
+  btn.disabled=true; btn.textContent='Sincronizando…'; est.style.color='var(--gris)'; est.textContent='Subiendo tus marcas…';
+  try{
+    // Si ya hay una subida en curso, se espera a que termine
+    for(let i=0;i<120 && sincronizando;i++) await new Promise(r=>setTimeout(r,500));
+    if(leerCola().length>0) await procesarCola();
+    if(marcasHuerfanas().length>0) await recuperarHuerfanas();
+    if(borradorPendiente()>0) await cargarLoteNovedades();
+  }catch(e){}
+  if(hayPendientesSync(true)){
+    est.style.color='var(--rojo)';
+    est.textContent='No se pudo subir todo. Revisa tu señal y vuelve a intentar.';
+    btn.disabled=false; btn.textContent='Reintentar';
+    mostrarBloqueoSync();
+  }else{
+    est.textContent='';
+    await cargarEstadoHoy();
+    revisarSync();
+    ocultarBloqueoSync();
   }
 }
 
@@ -1399,7 +1539,7 @@ window.addEventListener('online',()=>{if(sesion)procesarCola();});
 // el servidor, para que la pantalla no se "formatee" sola a las 00:00.
 let diaVisto = fechaHoy();
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible' && sesion){ cargarEstadoHoy(); procesarCola(); }
+  if(document.visibilityState==='visible' && sesion){ cargarEstadoHoy(); procesarCola().then(()=>revisarSync(false)); }
 });
 setInterval(()=>{
   const hoy=fechaHoy();
@@ -1550,7 +1690,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-11-16-a';
+const APP_VERSION = '2026-11-18-b';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -2120,16 +2260,38 @@ async function resetPass(dni, nombre){
 
 /* ═══════════════ PANEL DE EQUIPO (supervisores) ═══════════════ */
 
-function moverDiaEquipo(dias){
-  // Cambiar de día con marcas sin cargar las perdería: hay que avisar
+/* Cambiar de día con novedades sin cargar las perdería: hay que avisar */
+function puedeCambiarDiaEquipo(){
   const n = cuantosEnBorrador();
   if(n > 0 && novBorradorFecha === equipoFecha){
     if(!confirm('Tienes ' + n + (n === 1 ? ' marca sin cargar' : ' marcas sin cargar') +
-                ' de este día.\n\nSi cambias de día se pierden. ¿Cambiar igual?')) return;
+                ' de este día.\n\nSi cambias de día se pierden. ¿Cambiar igual?')) return false;
     descartarLote(true);
   }
-  equipoFecha = sumarDiasLocal(equipoFecha || fechaHoy(), dias);
+  return true;
+}
+function irAFechaEquipo(fecha){
+  if(!fecha || fecha === (equipoFecha || fechaHoy())) { pintarControlFechaEquipo(); return; }
+  if(!puedeCambiarDiaEquipo()) { pintarControlFechaEquipo(); return; }
+  equipoFecha = fecha;
   cargarEquipo();
+}
+function moverDiaEquipo(dias){
+  irAFechaEquipo(sumarDiasLocal(equipoFecha || fechaHoy(), dias));
+}
+/* Dia elegido en el calendario */
+function elegirFechaEquipo(v){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(v||''))) return;
+  if(v > fechaHoy()){ mostrarToast('Ese día todavía no llega.','error'); pintarControlFechaEquipo(); return; }
+  irAFechaEquipo(v);
+}
+function irAHoyEquipo(){ irAFechaEquipo(fechaHoy()); }
+/* El calendario abre en el dia que se esta viendo, y no deja ir al futuro */
+function pintarControlFechaEquipo(){
+  const inp = document.getElementById('eq-fecha-input');
+  if(inp){ inp.max = fechaHoy(); inp.value = equipoFecha || fechaHoy(); }
+  const bh = document.getElementById('eq-btn-hoy');
+  if(bh) bh.style.display = ((equipoFecha || fechaHoy()) === fechaHoy()) ? 'none' : 'inline-block';
 }
 
 function filtrarEquipo(f){
@@ -2162,6 +2324,7 @@ async function cargarEquipo(){
     equipoEstados = res.estados || [];
     document.getElementById('eq-fecha').textContent =
       (res.fechaTexto || res.fecha) + (res.esHoy ? '  ·  ' + res.hora : '');
+    pintarControlFechaEquipo();
     const r = res.resumen || {};
     document.getElementById('eq-resumen').innerHTML =
       '<div class="eq-dato"><div class="n" style="color:var(--azul)">'+(r.enTurno||0)+'</div><div class="t">En turno</div></div>' +
