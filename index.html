@@ -654,6 +654,8 @@
     <div class="bloqueo-detalle" id="bsync-detalle" style="white-space:normal"></div>
     <div id="bsync-estado" style="font-size:13px;font-weight:600;margin:10px 0;min-height:18px;"></div>
     <button class="btn btn-primario" id="bsync-btn" onclick="sincronizarDesdeBloqueo()">Sincronizar ahora</button>
+    <button class="btn" id="bsync-saltar" onclick="saltarBloqueoSync()"
+      style="display:none;margin-top:8px;background:#fff;border:1.5px solid var(--line);color:var(--dark)">Continuar y marcar</button>
     <div style="font-size:12px;color:var(--gris);margin-top:10px;line-height:1.5">
       Necesitas señal o WiFi. No cierres la app.<br>Cuando terminen de subir podrás volver a marcar.
     </div>
@@ -1431,14 +1433,19 @@ function borradorPendiente(){
 }
 /* conBorrador: tambien cuentan las novedades que el supervisor anoto y no
    cargo (si se quedan en el telefono, en el Sheet sale "no asistio"). */
+/* Que la pantalla de sincronizar NUNCA deje a la operacion sin marcar:
+   - Solo cuenta la cola real (marcas de este telefono con foto, sin subir).
+   - Las "huerfanas" del historial (marcas viejas) NO bloquean: se suben
+     solas por detras, o desde Historial.
+   - Si un intento falla, aparece "Continuar y marcar": la marca nueva se
+     guarda en la cola igual y sube sola cuando haya senal. */
+let syncSaltado = false;         // el operario eligio continuar tras un fallo
 function hayPendientesSync(conBorrador){
-  if(!sesion) return false;
-  return leerCola().length > 0 || marcasHuerfanas().length > 0 ||
-         (conBorrador && borradorPendiente() > 0);
+  if(!sesion || syncSaltado) return false;
+  return leerCola().length > 0 || (conBorrador && borradorPendiente() > 0);
 }
 function textoPendientes(){
-  const lista = leerCola().map(m=>({tipo:m.tipo,fecha:m.fecha,hora:m.hora}))
-    .concat(marcasHuerfanas().map(m=>({tipo:m.tipo,fecha:m.fecha,hora:m.hora})));
+  const lista = leerCola().map(m=>({tipo:m.tipo,fecha:m.fecha,hora:m.hora}));
   const filas = lista.slice(0,8).map(m=>
     '• '+((CONFIG[m.tipo]&&CONFIG[m.tipo].txt)||m.tipo)+' — '+formatoDia(m.fecha)+' '+String(m.hora||'').substring(0,5));
   let html = '';
@@ -1455,6 +1462,8 @@ function textoPendientes(){
 }
 function mostrarBloqueoSync(){
   const b=document.getElementById('bloqueo-sync');
+  // Si la subida automatica ya fallo, se ofrece continuar desde el inicio
+  document.getElementById('bsync-saltar').style.display = 'block';
   document.getElementById('bsync-detalle').innerHTML=textoPendientes();
   if(!sincronizando){
     document.getElementById('bsync-btn').disabled=false;
@@ -1463,7 +1472,14 @@ function mostrarBloqueoSync(){
   b.style.display='flex';
 }
 function ocultarBloqueoSync(){ document.getElementById('bloqueo-sync').style.display='none'; }
+let huerfanasIntentadas = false;
+function subirHuerfanasDeFondo(){
+  if(huerfanasIntentadas || !sesion || !marcasHuerfanas().length) return;
+  huerfanasIntentadas = true;
+  conTope(recuperarHuerfanas(), 60000).catch(()=>{});
+}
 function revisarSync(conBorrador){
+  setTimeout(subirHuerfanasDeFondo, 3000);
   if(!sesion){ ocultarBloqueoSync(); return; }
   const visible = document.getElementById('bloqueo-sync').style.display==='flex';
   if(hayPendientesSync(conBorrador===true || visible)) mostrarBloqueoSync();
@@ -1472,20 +1488,30 @@ function revisarSync(conBorrador){
     mostrarToast('✓ Todo sincronizado. Ya puedes marcar.','exito');
   }
 }
+function saltarBloqueoSync(){
+  syncSaltado = true;
+  ocultarBloqueoSync();
+  mostrarToast('Puedes marcar. Lo pendiente se sube solo cuando haya señal.','exito');
+  // En 10 minutos se vuelve a revisar
+  setTimeout(()=>{ syncSaltado=false; }, 10*60*1000);
+}
+/* Cualquier espera tiene tope: nunca "Sincronizando…" para siempre */
+function conTope(promesa, ms){
+  return Promise.race([promesa, new Promise(r=>setTimeout(r, ms))]);
+}
 async function sincronizarDesdeBloqueo(){
   const btn=document.getElementById('bsync-btn'), est=document.getElementById('bsync-estado');
   btn.disabled=true; btn.textContent='Sincronizando…'; est.style.color='var(--gris)'; est.textContent='Subiendo tus marcas…';
   try{
-    // Si ya hay una subida en curso, se espera a que termine
-    for(let i=0;i<120 && sincronizando;i++) await new Promise(r=>setTimeout(r,500));
-    if(leerCola().length>0) await procesarCola();
-    if(marcasHuerfanas().length>0) await recuperarHuerfanas();
-    if(borradorPendiente()>0) await cargarLoteNovedades();
+    for(let i=0;i<40 && sincronizando;i++) await new Promise(r=>setTimeout(r,500));   // max 20 s
+    if(leerCola().length>0 && !sincronizando) await conTope(procesarCola(), 45000);
+    if(borradorPendiente()>0) await conTope(cargarLoteNovedades(), 30000);
   }catch(e){}
   if(hayPendientesSync(true)){
     est.style.color='var(--rojo)';
-    est.textContent='No se pudo subir todo. Revisa tu señal y vuelve a intentar.';
+    est.textContent='No se pudo subir todo. Puedes reintentar o continuar y marcar: no se pierde nada.';
     btn.disabled=false; btn.textContent='Reintentar';
+    document.getElementById('bsync-saltar').style.display='block';
     mostrarBloqueoSync();
   }else{
     est.textContent='';
@@ -1690,7 +1716,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-11-18-b';
+const APP_VERSION = '2026-11-18-c';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -2541,7 +2567,14 @@ function guardarNovedad(){
   mostrarToast('Agregado: ' + nombre, 'exito');
 }
 
-async function api(payload){const r=await fetch(SCRIPT_URL,{method:'POST',redirect:'follow',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload)});return r.json();}
+async function api(payload){
+  const ctrl = (typeof AbortController!=='undefined') ? new AbortController() : null;
+  const tope = setTimeout(()=>{ try{ ctrl && ctrl.abort(); }catch(e){} }, 90000);   // 90 s maximo
+  try{
+    const r=await fetch(SCRIPT_URL,{method:'POST',redirect:'follow',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload),signal:ctrl?ctrl.signal:undefined});
+    return await r.json();
+  } finally { clearTimeout(tope); }
+}
 let toastTimer=null;
 function mostrarToast(msg,tipo){const t=document.getElementById('toast');t.textContent=msg;t.className='visible '+(tipo||'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.className='';},4500);}
 </script>
