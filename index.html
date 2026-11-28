@@ -1747,7 +1747,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-11-28-a';
+const APP_VERSION = '2026-11-28-c';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -2519,7 +2519,9 @@ function agruparEnElNavegador(filas){
 }
 
 function tarjetaPersona(f){
-  const p = pillDe(f.estado === 'RESUELTO' ? (f.novedad || 'RESUELTO') : f.estado);
+  let p = pillDe(f.estado === 'RESUELTO' ? (f.novedad || 'RESUELTO') : f.estado);
+  // 3 de 4 marcas: asistió (el detalle dice cuál faltó)
+  if(f.estado === 'OK' && /^Asisti/.test(f.detalle||'')) p = { c: p.c, t: 'ASISTIÓ' };
   let sub = f.turno ? ('Turno ' + esc(f.turno)) : 'Sin turno programado';
   if(f.tipo && f.tipo !== 'SIN ASIGNAR') sub += ' · ' + esc(f.tipo);
 
