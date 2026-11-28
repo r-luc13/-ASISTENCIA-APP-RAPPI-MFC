@@ -293,6 +293,15 @@
   /* Bloqueo por permisos faltantes */
   #bloqueo-permiso{position:fixed;inset:0;background:rgba(10,10,10,0.9);display:none;
     align-items:center;justify-content:center;padding:24px;z-index:70;}
+  .eq-aviso{border-radius:12px;padding:12px 14px;margin:0 0 12px;border:1.5px solid;}
+  .eq-aviso-turno{background:#FFF4E5;border-color:#F5A623;}
+  .eq-aviso-sync{background:#FDECEC;border-color:#E53935;}
+  .eq-aviso-tit{font-weight:800;font-size:14px;margin-bottom:4px;color:var(--dark);}
+  .eq-aviso-txt{font-size:12px;color:var(--gris);margin-bottom:8px;line-height:1.4;}
+  .eq-aviso-fila{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(0,0,0,.07);font-size:13px;font-weight:600;}
+  .eq-aviso-fila button{border:0;background:var(--naranja);color:#fff;border-radius:8px;padding:6px 10px;font-weight:700;font-size:12px;cursor:pointer;white-space:nowrap;}
+  .eq-aviso-det{font-size:12px;color:var(--rojo);font-weight:700;white-space:nowrap;}
+  .eq-hor{display:inline-block;margin:6px 0 2px;border:0;background:none;color:var(--naranja);font-weight:700;font-size:12px;padding:2px 0;cursor:pointer;}
   #bloqueo-sync{position:fixed;inset:0;background:rgba(10,10,10,0.94);display:none;
     align-items:center;justify-content:center;padding:24px;z-index:80;}
   .bloqueo-card{background:var(--card);border-radius:18px;padding:24px 20px;max-width:360px;width:100%;text-align:center;}
@@ -1368,7 +1377,7 @@ async function procesarCola(){
   sincronizando=true;
   var huboSubida=false;
   try{
-    const TAM_LOTE=10;
+    const TAM_LOTE=5;   // lotes chicos: cada envio tarda poco y no choca con los demas
     let restantes=[...cola];
     let enviadas=0;
 
@@ -1472,14 +1481,36 @@ function mostrarBloqueoSync(){
   b.style.display='flex';
 }
 function ocultarBloqueoSync(){ document.getElementById('bloqueo-sync').style.display='none'; }
+/* El telefono avisa al servidor cuantas marcas tiene sin subir. Asi el
+   supervisor ve en Equipo QUIEN tiene marcas atrapadas. Se avisa solo
+   cuando cambia la cantidad (o cada 15 min si sigue habiendo pendientes). */
+async function reportarEstadoSync(){
+  if(!sesion) return;
+  try{
+    const cola = leerCola(), huer = marcasHuerfanas();
+    const firma = cola.length + '|' + huer.length;
+    let ult = {}; try{ ult = JSON.parse(localStorage.getItem('rappi_sync_rep_'+sesion.id)||'{}'); }catch(e){}
+    const hayPend = cola.length + huer.length > 0;
+    if(ult.firma === firma && (!hayPend || Date.now() - (ult.ts||0) < 15*60*1000)) return;
+    const fechas = cola.map(m=>m.fecha).concat(huer.map(m=>m.fecha)).filter(Boolean).sort();
+    const res = await api({ accion:'estado_sync', id:sesion.id, nombre:sesion.nombre,
+                            pendientes:cola.length, huerfanas:huer.length,
+                            masAntigua: fechas[0] || '', version: APP_VERSION });
+    if(res && res.ok && !res.omitido){
+      localStorage.setItem('rappi_sync_rep_'+sesion.id, JSON.stringify({ firma, ts: Date.now() }));
+    }
+  }catch(e){ /* sin senal: se avisa la proxima vez */ }
+}
+
 let huerfanasIntentadas = false;
 function subirHuerfanasDeFondo(){
   if(huerfanasIntentadas || !sesion || !marcasHuerfanas().length) return;
   huerfanasIntentadas = true;
-  conTope(recuperarHuerfanas(), 60000).catch(()=>{});
+  conTope(recuperarHuerfanas(), 60000).catch(()=>{}).then(()=>reportarEstadoSync());
 }
 function revisarSync(conBorrador){
   setTimeout(subirHuerfanasDeFondo, 3000);
+  setTimeout(reportarEstadoSync, 1500);
   if(!sesion){ ocultarBloqueoSync(); return; }
   const visible = document.getElementById('bloqueo-sync').style.display==='flex';
   if(hayPendientesSync(conBorrador===true || visible)) mostrarBloqueoSync();
@@ -1716,7 +1747,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-11-18-c';
+const APP_VERSION = '2026-11-28-a';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -2360,6 +2391,7 @@ async function cargarEquipo(){
 
     // Marcas del teléfono que son de otro día: ya no aplican a esta vista
     if(novBorradorFecha && novBorradorFecha !== equipoFecha) descartarLote(true);
+    equipoSinSync = res.sinSincronizar || [];
     renderEquipo();
     renderBarraLote();
   }catch(e){
@@ -2373,6 +2405,36 @@ async function cargarEquipo(){
    no es un pendiente a las 11 de la mañana. */
 const RESUELTOS = ['OK','RESUELTO','POR EMPEZAR','EN TURNO','EN BREAK'];
 
+let equipoSinSync = [];
+/* Lo que el supervisor tiene que atender primero, arriba de todo:
+   1) gente trabajando sin turno programado -> programarle el turno
+   2) telefonos con marcas sin subir -> que abran la app con senal */
+function avisosEquipo(){
+  let html = '';
+  const sinTurno = [];
+  equipoGrupos.forEach(gr => { if(gr.turno === 'SIN TURNO ASIGNADO') gr.filas.forEach(f => sinTurno.push(f)); });
+  if(sinTurno.length){
+    html += '<div class="eq-aviso eq-aviso-turno"><div class="eq-aviso-tit">⚠ ' + sinTurno.length +
+      (sinTurno.length === 1 ? ' persona marcó sin turno programado' : ' personas marcaron sin turno programado') +
+      '</div><div class="eq-aviso-txt">Prográmales el turno: así cuenta bien su asistencia, sus horas y su amanecida.</div>' +
+      sinTurno.map(f => '<div class="eq-aviso-fila"><span>' + esc(f.nombre) +
+        (f.entrada ? ' · entró ' + esc(String(f.entrada).substring(0,5)) : '') + '</span>' +
+        '<button onclick="abrirHorarioDe(&quot;'+esc(f.dni)+'&quot;,&quot;'+esc(f.nombre)+'&quot;,&quot;'+esc(f.id||'')+'&quot;)">Programar turno</button></div>').join('') +
+      '</div>';
+  }
+  if(equipoSinSync.length){
+    html += '<div class="eq-aviso eq-aviso-sync"><div class="eq-aviso-tit">⟳ ' + equipoSinSync.length +
+      (equipoSinSync.length === 1 ? ' teléfono con marcas sin sincronizar' : ' teléfonos con marcas sin sincronizar') +
+      '</div><div class="eq-aviso-txt">Que abran la app con señal o WiFi. Mientras no suban, esas marcas no están en el Sheet.</div>' +
+      equipoSinSync.map(p => '<div class="eq-aviso-fila"><span>' + esc(p.nombre) + '</span><span class="eq-aviso-det">' +
+        (p.pendientes ? p.pendientes + ' sin subir' : '') +
+        (p.huerfanas ? (p.pendientes ? ' · ' : '') + p.huerfanas + ' antiguas' : '') +
+        (p.ultimoReporte ? ' · ' + esc(String(p.ultimoReporte).substring(5,16)) : '') + '</span></div>').join('') +
+      '</div>';
+  }
+  return html;
+}
+
 function renderEquipo(){
   const cont = document.getElementById('equipo-lista');
   const soloPend = (equipoFiltro === 'pendientes');
@@ -2381,15 +2443,16 @@ function renderEquipo(){
     .map(gr => ({ ...gr, filas: soloPend ? gr.filas.filter(f => RESUELTOS.indexOf(f.estado) < 0) : gr.filas }))
     .filter(gr => gr.filas.length > 0);
 
+  const avisos = avisosEquipo();
   if(grupos.length === 0){
-    cont.innerHTML = '<div class="vacio">' +
+    cont.innerHTML = avisos + '<div class="vacio">' +
       (soloPend
         ? 'Nada por revisar en este día.<br>Todo el equipo cuadra.'
         : 'No hay nadie con turno ni marcas en este día.') + '</div>';
     return;
   }
 
-  cont.innerHTML = grupos.map(gr => {
+  cont.innerHTML = avisos + grupos.map(gr => {
     const cls = gr.etiqueta === 'EN CURSO' ? 'curso'
               : (gr.etiqueta === 'TERMINÓ' ? 'termino' : '');
     // Lo ya marcado en el teléfono cuenta como resuelto: así se ve el avance
@@ -2501,6 +2564,9 @@ function tarjetaPersona(f){
           '<div class="eq-marcas">'+lineaMarcas+'</div></div>' +
         '<span class="pill '+p.c+'">'+esc(p.t)+'</span>' +
       '</div>' +
+      // Cambiar su horario de la semana (cambio de turno, amanecida, etc.)
+      '<button class="eq-hor" onclick="abrirHorarioDe(&quot;'+d+'&quot;,&quot;'+esc(f.nombre)+'&quot;,&quot;'+esc(f.id||'')+'&quot;)">' +
+        (f.turno ? '🕑 Cambiar horario' : '🕑 Programar turno') + '</button>' +
       (f.estado === 'RESUELTO'
         ? '<div class="eq-detalle">'+(f.obs ? esc(f.obs)+' · ' : '')+'Resuelto por '+esc(f.por||'—')+'</div>'
         : (f.detalle ? '<div class="eq-detalle">'+esc(f.detalle)+'</div>' : '')) +
