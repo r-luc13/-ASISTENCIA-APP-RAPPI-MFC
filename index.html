@@ -764,7 +764,9 @@ window.addEventListener('beforeunload', e => {
 // ── SESIÓN GUARDADA ──
 try{const s=JSON.parse(localStorage.getItem('rappi_sesion')||'null');if(s&&s.id&&s.nombre){sesion=s;if(sesion.autorizado===false)sesion.autorizado=true;aplicarSesion();actualizarUI();mostrarPantalla('p-app');
   // Se difiere: las variables de la cola se declaran mas abajo en este script
-  setTimeout(()=>{ cargarEstadoHoy(); procesarCola().then(()=>revisarSync(true)); },0);}}catch(e){}
+  setTimeout(()=>{ cargarEstadoHoy(); procesarCola().then(()=>revisarSync(true)); },0);
+  // El aviso de pendientes sale aunque la subida se demore o se cuelgue
+  setTimeout(()=>{ try{ reportarEstadoSync(); }catch(e){} }, 2000);}}catch(e){}
 
 // ── LOGIN ──
 document.getElementById('btn-login').addEventListener('click',async()=>{
@@ -774,7 +776,7 @@ document.getElementById('btn-login').addEventListener('click',async()=>{
   const btn=document.getElementById('btn-login');btn.disabled=true;btn.textContent='Verificando…';limpiarMensajes();
   try{
     const res=await api({accion:'login',gmail,pin});
-    if(res.ok){sesion={id:res.id,nombre:res.nombre,dni:res.dni||'',gmail:gmail,fotoRef:res.fotoRef||'',tipoPersonal:res.tipoPersonal||'',autorizado:true,turnoHoy:res.turnoHoy||'',tieneHorario:res.tieneHorario||false,rol:res.rol||'COLABORADOR',esSupervisor:!!res.esSupervisor};localStorage.setItem('rappi_sesion',JSON.stringify(sesion));aplicarSesion();await cargarEstadoHoy();mostrarPantalla('p-app');procesarCola().then(()=>revisarSync(true));}
+    if(res.ok){sesion={id:res.id,nombre:res.nombre,dni:res.dni||'',gmail:gmail,fotoRef:res.fotoRef||'',tipoPersonal:res.tipoPersonal||'',autorizado:true,turnoHoy:res.turnoHoy||'',tieneHorario:res.tieneHorario||false,rol:res.rol||'COLABORADOR',esSupervisor:!!res.esSupervisor};localStorage.setItem('rappi_sesion',JSON.stringify(sesion));aplicarSesion();await cargarEstadoHoy();mostrarPantalla('p-app');procesarCola().then(()=>revisarSync(true));setTimeout(reportarEstadoSync,2000);}
     else if(res.requiereNuevaPass){
       document.getElementById('np-gmail').value=gmail;
       mostrarPantalla('p-nuevapass');
@@ -1484,22 +1486,37 @@ function ocultarBloqueoSync(){ document.getElementById('bloqueo-sync').style.dis
 /* El telefono avisa al servidor cuantas marcas tiene sin subir. Asi el
    supervisor ve en Equipo QUIEN tiene marcas atrapadas. Se avisa solo
    cuando cambia la cantidad (o cada 15 min si sigue habiendo pendientes). */
+/* Un aviso a la vez, y cada uno con su hora: si dos avisos llegaban en
+   desorden, el viejo ("1 sin subir") pisaba al nuevo ("0") y la persona se
+   quedaba en la alerta aunque ya tuviera todo subido. Ademas se manda el
+   detalle de cada marca, para que el servidor la compare con el Sheet. */
+let reportandoSync = false, reportarOtraVez = false;
+const CLAVE_REP_SYNC = 'rappi_sync_rep2_';     // clave nueva: todos vuelven a avisar una vez
 async function reportarEstadoSync(){
   if(!sesion) return;
+  if(reportandoSync){ reportarOtraVez = true; return; }
+  reportandoSync = true;
   try{
     const cola = leerCola(), huer = marcasHuerfanas();
     const firma = cola.length + '|' + huer.length;
-    let ult = {}; try{ ult = JSON.parse(localStorage.getItem('rappi_sync_rep_'+sesion.id)||'{}'); }catch(e){}
+    let ult = {}; try{ ult = JSON.parse(localStorage.getItem(CLAVE_REP_SYNC+sesion.id)||'{}'); }catch(e){}
     const hayPend = cola.length + huer.length > 0;
     if(ult.firma === firma && (!hayPend || Date.now() - (ult.ts||0) < 15*60*1000)) return;
     const fechas = cola.map(m=>m.fecha).concat(huer.map(m=>m.fecha)).filter(Boolean).sort();
+    const detalle = cola.map(m=>({t:m.tipo,f:m.fecha,h:m.hora,q:'c'}))
+                  .concat(huer.map(m=>({t:m.tipo,f:m.fecha,h:m.hora,q:'h'}))).slice(0,80);
+    const ts = Date.now();
     const res = await api({ accion:'estado_sync', id:sesion.id, nombre:sesion.nombre,
                             pendientes:cola.length, huerfanas:huer.length,
-                            masAntigua: fechas[0] || '', version: APP_VERSION });
+                            masAntigua: fechas[0] || '', version: APP_VERSION, ts, detalle });
     if(res && res.ok && !res.omitido){
-      localStorage.setItem('rappi_sync_rep_'+sesion.id, JSON.stringify({ firma, ts: Date.now() }));
+      localStorage.setItem(CLAVE_REP_SYNC+sesion.id, JSON.stringify({ firma, ts }));
     }
   }catch(e){ /* sin senal: se avisa la proxima vez */ }
+  finally{
+    reportandoSync = false;
+    if(reportarOtraVez){ reportarOtraVez = false; setTimeout(reportarEstadoSync, 500); }
+  }
 }
 
 let huerfanasIntentadas = false;
@@ -1747,7 +1764,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-11-28-c';
+const APP_VERSION = '2026-12-01-a';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -2406,6 +2423,11 @@ async function cargarEquipo(){
 const RESUELTOS = ['OK','RESUELTO','POR EMPEZAR','EN TURNO','EN BREAK'];
 
 let equipoSinSync = [];
+/* "2026-11-28 17:02:29" -> "28/11 17:02" */
+function fechaCortaReporte(v){
+  const m = String(v||'').match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  return m ? (m[3]+'/'+m[2]+' '+m[4]+':'+m[5]) : String(v||'').substring(0,16);
+}
 /* Lo que el supervisor tiene que atender primero, arriba de todo:
    1) gente trabajando sin turno programado -> programarle el turno
    2) telefonos con marcas sin subir -> que abran la app con senal */
@@ -2429,7 +2451,7 @@ function avisosEquipo(){
       equipoSinSync.map(p => '<div class="eq-aviso-fila"><span>' + esc(p.nombre) + '</span><span class="eq-aviso-det">' +
         (p.pendientes ? p.pendientes + ' sin subir' : '') +
         (p.huerfanas ? (p.pendientes ? ' · ' : '') + p.huerfanas + ' antiguas' : '') +
-        (p.ultimoReporte ? ' · ' + esc(String(p.ultimoReporte).substring(5,16)) : '') + '</span></div>').join('') +
+        (p.ultimoReporte ? ' · ' + esc(fechaCortaReporte(p.ultimoReporte)) : '') + '</span></div>').join('') +
       '</div>';
   }
   return html;
