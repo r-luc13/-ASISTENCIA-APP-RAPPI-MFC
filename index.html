@@ -499,7 +499,7 @@
     <div class="sem-nav">
       <button class="sem-btn" onclick="moverDiaEquipo(-1)" aria-label="Día anterior">‹</button>
       <!-- Tocar la fecha abre el calendario del teléfono: se elige el día directo -->
-      <label class="eq-fecha-cal" title="Elegir día en el calendario">
+      <label class="eq-fecha-cal" title="Elegir día en el calendario" onclick="abrirCalendarioEquipo(event)">
         <span class="sem-rango" id="eq-fecha">Cargando…</span>
         <span class="eq-cal-ico">📅</span>
         <input type="date" id="eq-fecha-input" onchange="elegirFechaEquipo(this.value)" aria-label="Elegir día">
@@ -2360,6 +2360,17 @@ function elegirFechaEquipo(v){
   irAFechaEquipo(v);
 }
 function irAHoyEquipo(){ irAFechaEquipo(fechaHoy()); }
+/* En la computadora, tocar el campo de fecha no abre el calendario (solo
+   el iconito interno del navegador). Se abre a mano con showPicker(). */
+function abrirCalendarioEquipo(ev){
+  const inp = document.getElementById('eq-fecha-input');
+  if(!inp) return;
+  pintarControlFechaEquipo();
+  if(typeof inp.showPicker === 'function'){
+    try{ if(ev) ev.preventDefault(); inp.showPicker(); return; }catch(e){}
+  }
+  try{ inp.focus(); inp.click(); }catch(e){}
+}
 /* El calendario abre en el dia que se esta viendo, y no deja ir al futuro */
 function pintarControlFechaEquipo(){
   const inp = document.getElementById('eq-fecha-input');
