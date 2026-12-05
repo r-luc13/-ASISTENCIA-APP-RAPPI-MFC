@@ -764,7 +764,7 @@ window.addEventListener('beforeunload', e => {
 // ── SESIÓN GUARDADA ──
 try{const s=JSON.parse(localStorage.getItem('rappi_sesion')||'null');if(s&&s.id&&s.nombre){sesion=s;if(sesion.autorizado===false)sesion.autorizado=true;aplicarSesion();actualizarUI();mostrarPantalla('p-app');
   // Se difiere: las variables de la cola se declaran mas abajo en este script
-  setTimeout(()=>{ cargarEstadoHoy(); procesarCola().then(()=>revisarSync(true)); },0);
+  setTimeout(()=>{ aplicarEstadoGuardado(); cargarEstadoHoy(); procesarCola().then(()=>revisarSync(true)); },0);
   // El aviso de pendientes sale aunque la subida se demore o se cuelgue
   setTimeout(()=>{ try{ reportarEstadoSync(); }catch(e){} }, 2000);}}catch(e){}
 
@@ -776,7 +776,7 @@ document.getElementById('btn-login').addEventListener('click',async()=>{
   const btn=document.getElementById('btn-login');btn.disabled=true;btn.textContent='Verificando…';limpiarMensajes();
   try{
     const res=await api({accion:'login',gmail,pin});
-    if(res.ok){sesion={id:res.id,nombre:res.nombre,dni:res.dni||'',gmail:gmail,fotoRef:res.fotoRef||'',tipoPersonal:res.tipoPersonal||'',autorizado:true,turnoHoy:res.turnoHoy||'',tieneHorario:res.tieneHorario||false,rol:res.rol||'COLABORADOR',esSupervisor:!!res.esSupervisor};localStorage.setItem('rappi_sesion',JSON.stringify(sesion));aplicarSesion();await cargarEstadoHoy();mostrarPantalla('p-app');procesarCola().then(()=>revisarSync(true));setTimeout(reportarEstadoSync,2000);}
+    if(res.ok){sesion={id:res.id,nombre:res.nombre,dni:res.dni||'',gmail:gmail,fotoRef:res.fotoRef||'',tipoPersonal:res.tipoPersonal||'',autorizado:true,turnoHoy:res.turnoHoy||'',tieneHorario:res.tieneHorario||false,rol:res.rol||'COLABORADOR',esSupervisor:!!res.esSupervisor};localStorage.setItem('rappi_sesion',JSON.stringify(sesion));aplicarSesion();aplicarEstadoGuardado();actualizarUI();mostrarPantalla('p-app');cargarEstadoHoy();procesarCola().then(()=>revisarSync(true));setTimeout(reportarEstadoSync,2000);}
     else if(res.requiereNuevaPass){
       document.getElementById('np-gmail').value=gmail;
       mostrarPantalla('p-nuevapass');
@@ -918,8 +918,31 @@ async function cargarEstadoHoy(){
       Object.keys(locales).forEach(t=>{ if(!horasMarcadas[t]) horasMarcadas[t]=locales[t]; });
       actualizarUI();
       reconstruirCrono();
+      // Se guarda para la proxima vez que se abra la app: pantalla al instante
+      try{ localStorage.setItem('rappi_estado_'+sesion.id, JSON.stringify({
+        fecha: res.fechaJornada || fechaPedida, ts: Date.now(), marcas: horasMarcadas })); }catch(e){}
     }
   }catch(e){}
+}
+
+/* PANTALLA AL INSTANTE: al abrir la app se muestra de una vez lo ultimo que
+   se supo (guardado en el telefono), y la consulta al servidor actualiza por
+   detras. El operario no espera la respuesta para ver sus marcas ni marcar. */
+function aplicarEstadoGuardado(){
+  if(!sesion) return false;
+  try{
+    const g = JSON.parse(localStorage.getItem('rappi_estado_'+sesion.id) || 'null');
+    if(!g || !g.marcas) return false;
+    if(g.fecha !== fechaJornada()) return false;                 // de otra jornada: no sirve
+    if(Date.now() - (g.ts||0) > 20*60*60*1000) return false;      // mas de 20 h: viejo
+    horasMarcadas = {};
+    Object.keys(g.marcas).forEach(t => { if(g.marcas[t]) horasMarcadas[t] = g.marcas[t]; });
+    const locales = marcasLocalesDe(g.fecha);
+    Object.keys(locales).forEach(t=>{ if(!horasMarcadas[t]) horasMarcadas[t]=locales[t]; });
+    actualizarUI();
+    try{ reconstruirCrono(); }catch(e){}
+    return true;
+  }catch(e){ return false; }
 }
 
 // ── ACTUALIZAR UI: botón dinámico + progreso ──
@@ -1431,6 +1454,7 @@ async function procesarCola(){
     sincronizando=false;
     actualizarSyncAviso();
   }
+  anotarResultadoSubida(leerCola().length === 0 || huboSubida);
   if(huboSubida) cargarEstadoHoy();   // confirmar con el servidor lo que se subio
   revisarSync();
 }
@@ -1526,7 +1550,9 @@ function subirHuerfanasDeFondo(){
   conTope(recuperarHuerfanas(), 60000).catch(()=>{}).then(()=>reportarEstadoSync());
 }
 function revisarSync(conBorrador){
-  setTimeout(subirHuerfanasDeFondo, 3000);
+  // Las marcas antiguas del historial ya NO se suben solas al abrir la app:
+  // muchos telefonos haciendolo a la vez saturaban el sistema. Se suben a mano
+  // desde Historial, de 10 en 10.
   setTimeout(reportarEstadoSync, 1500);
   if(!sesion){ ocultarBloqueoSync(); return; }
   const visible = document.getElementById('bloqueo-sync').style.display==='flex';
@@ -1606,7 +1632,20 @@ function sincronizarAhora(){
 }
 
 // Reintento automático cada 30s y al recuperar conexión
-setInterval(()=>{if(sesion&&leerCola().length>0)procesarCola();},30000);
+/* Si falla, el siguiente intento automatico espera mas (30 s, 1, 2, 4, max 5 min)
+   y con un poco de azar, para que todos los telefonos no reintenten a la vez. */
+let fallosSeguidos = 0, proximoIntentoAuto = 0;
+function anotarResultadoSubida(ok){
+  if(ok){ fallosSeguidos = 0; proximoIntentoAuto = 0; return; }
+  fallosSeguidos++;
+  const espera = Math.min(30000 * Math.pow(2, fallosSeguidos - 1), 300000);
+  proximoIntentoAuto = Date.now() + espera + Math.floor(Math.random() * 15000);
+}
+setInterval(()=>{
+  if(!sesion || leerCola().length === 0) return;
+  if(Date.now() < proximoIntentoAuto) return;
+  procesarCola();
+},30000);
 window.addEventListener('online',()=>{if(sesion)procesarCola();});
 
 // Al volver a la app (o al cruzar medianoche) se revalida el estado contra
@@ -1633,8 +1672,9 @@ function marcasHuerfanas(){
 /* Las sube con lo que quedo: fecha, hora y tipo. Sin foto ni GPS, porque
    eso se perdio con la cola. El supervisor las ve rotuladas y las confirma. */
 async function recuperarHuerfanas(){
-  const lista = marcasHuerfanas();
-  if(!lista.length) return;
+  const todas = marcasHuerfanas();
+  if(!todas.length) return;
+  const lista = todas.slice(0, 10);       // de 10 en 10: cada envio es corto
 
   const btn = document.getElementById('btn-rescate');
   if(btn){ btn.disabled = true; btn.textContent = 'Subiendo…'; }
@@ -1656,9 +1696,11 @@ async function recuperarHuerfanas(){
                                r.yaEstaba ? 'Ya estaba registrada' : 'Recuperada del teléfono');
       else     marcarHistorial(r.localId, 'fallida', r.error || 'No se pudo recuperar');
     });
-    mostrarToast('✓ ' + res.mensaje, 'exito');
+    const quedan = marcasHuerfanas().length;
+    mostrarToast('✓ ' + res.mensaje + (quedan ? ' · quedan ' + quedan + ': toca otra vez "Subir"' : ''), 'exito');
     await cargarEstadoHoy();
     renderHistorial();
+    reportarEstadoSync();
   }catch(e){
     if(btn){ btn.disabled=false; btn.textContent='Subir estas '+lista.length; }
     mostrarToast('Sin conexión. Intenta cuando tengas señal.','error');
@@ -1764,7 +1806,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-12-01-a';
+const APP_VERSION = '2026-12-05-b';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -2669,6 +2711,13 @@ function guardarNovedad(){
 }
 
 async function api(payload){
+  for(let intento = 0; ; intento++){
+    const r = await apiUnaVez(payload);
+    if(!(r && r.ocupado) || intento >= 2) return r;
+    await new Promise(ok => setTimeout(ok, 2500 * (intento + 1) + Math.floor(Math.random() * 2000)));
+  }
+}
+async function apiUnaVez(payload){
   const ctrl = (typeof AbortController!=='undefined') ? new AbortController() : null;
   const tope = setTimeout(()=>{ try{ ctrl && ctrl.abort(); }catch(e){} }, 90000);   // 90 s maximo
   try{
