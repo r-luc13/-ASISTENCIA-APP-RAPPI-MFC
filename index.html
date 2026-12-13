@@ -419,7 +419,13 @@
     <div class="modal-nov-titulo" id="nov-nombre">--</div>
     <div class="modal-nov-sub" id="nov-sub">--</div>
     <label class="nov-label" for="nov-estado">¿Qué pasó ese día?</label>
-    <select id="nov-estado" class="nov-select"></select>
+    <select id="nov-estado" class="nov-select" onchange="pintarRangoNovedad()"></select>
+    <!-- Varios dias seguidos (DM, vacaciones, luto...): desde este dia HASTA -->
+    <div id="nov-rango" style="display:none">
+      <label class="nov-label" for="nov-hasta">¿Hasta qué día? (incluido)</label>
+      <input id="nov-hasta" class="nov-input" type="date" onchange="pintarRangoNovedad()">
+      <div id="nov-dias" style="font-size:13px;font-weight:600;color:var(--naranja);margin:-6px 0 14px"></div>
+    </div>
     <label class="nov-label" for="nov-obs">Observación (opcional)</label>
     <input id="nov-obs" class="nov-input" type="text" maxlength="120" placeholder="Ej: marcó pero el celular no tenía señal">
     <div class="msg" id="nov-msg"></div>
@@ -1806,7 +1812,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-12-05-b';
+const APP_VERSION = '2026-12-13-b';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -1968,7 +1974,19 @@ function renderBarraLote(){
 
 /* El único momento en que la app habla con el servidor: todo de una sola vez. */
 async function cargarLoteNovedades(){
-  const items = Object.keys(novBorrador).map(k => novBorrador[k]);
+  const base = novBorradorFecha || equipoFecha;
+  const items = [];
+  Object.keys(novBorrador).forEach(k => {
+    const it = novBorrador[k];
+    const fin = (it.hasta && it.hasta > base) ? it.hasta : base;
+    // Un registro por dia: del dia que se veia hasta "hasta"
+    for(let f = base, n = 0; f <= fin && n < MAX_DIAS_RANGO; f = sumarDiasLocal(f, 1), n++){
+      // Los dias siguientes van marcados "rango": el servidor solo los
+      // registra si ese dia tienen turno en el horario.
+      items.push({ dni: it.dni, id: it.id, nombre: it.nombre, turno: f === base ? it.turno : '',
+                   estado: it.estado, obs: it.obs, fecha: f, rango: f !== base });
+    }
+  });
   if(!items.length) return;
 
   const btn = document.getElementById('lote-subir');
@@ -2621,6 +2639,7 @@ function tarjetaPersona(f){
   if(marcado){
     pie = '<div class="lote-listo" onclick="abrirModalNovedad(&quot;'+d+'&quot;)">' +
             '<span>Anotado: <b>' + esc(etiquetaEstado(marcado.estado)) + '</b>' +
+              (marcado.hasta ? ' · hasta el ' + esc(fechaCorta(marcado.hasta)) : '') +
               (marcado.obs ? ' · ' + esc(marcado.obs) : '') + '</span>' +
             '<button onclick="event.stopPropagation();quitarDelLote(&quot;'+d+'&quot;)">Quitar</button>' +
           '</div>';
@@ -2674,12 +2693,39 @@ function abrirModalNovedad(dni){
   const yaMarcado = novBorrador[f.dni];
   if(yaMarcado) sel.value = yaMarcado.estado;
   document.getElementById('nov-obs').value = yaMarcado ? (yaMarcado.obs || '') : '';
+  document.getElementById('nov-hasta').value = (yaMarcado && yaMarcado.hasta) || equipoFecha;
+  pintarRangoNovedad();
 
   const m = document.getElementById('nov-msg');
   m.className = 'msg'; m.textContent = '';
   document.getElementById('nov-guardar').disabled = false;
   document.getElementById('nov-guardar').textContent = 'Agregar a la lista';
   document.getElementById('modal-nov').classList.add('abierto');
+}
+
+/* Estados que suelen durar varios dias: se registran de una vez, del dia
+   que estas viendo HASTA el que elijas (incluidos dias futuros). */
+const ESTADOS_RANGO = ['DESCANSO MÉDICO','VACACIONES','LUTO','PERMISO','FALTA JUSTIFICADA'];
+const MAX_DIAS_RANGO = 60;
+function diasEntre(a, b){
+  const pa = String(a).split('-').map(Number), pb = String(b).split('-').map(Number);
+  return Math.round((Date.UTC(pb[0],pb[1]-1,pb[2]) - Date.UTC(pa[0],pa[1]-1,pa[2])) / 86400000);
+}
+function fechaCorta(f){ const p = String(f).split('-'); return p[2] + '/' + p[1]; }
+function pintarRangoNovedad(){
+  const est = document.getElementById('nov-estado').value;
+  const caja = document.getElementById('nov-rango');
+  const inp = document.getElementById('nov-hasta');
+  const btn = document.getElementById('nov-guardar');
+  const conRango = ESTADOS_RANGO.indexOf(est) >= 0;
+  caja.style.display = conRango ? 'block' : 'none';
+  inp.min = equipoFecha;
+  if(!inp.value || inp.value < equipoFecha) inp.value = equipoFecha;
+  const n = conRango ? diasEntre(equipoFecha, inp.value) + 1 : 1;
+  document.getElementById('nov-dias').textContent = n > 1
+    ? 'Del ' + fechaCorta(equipoFecha) + ' al ' + fechaCorta(inp.value) + ' · solo los días que tenga turno en el horario'
+    : 'Solo este día';
+  btn.textContent = n > 1 ? 'Agregar hasta el ' + fechaCorta(inp.value) : 'Agregar a la lista';
 }
 
 function cerrarModalNovedad(){
@@ -2695,11 +2741,20 @@ function guardarNovedad(){
   if(novBorradorFecha && novBorradorFecha !== equipoFecha) descartarLote(true);
   novBorradorFecha = equipoFecha;
 
+  const estadoSel = document.getElementById('nov-estado').value;
+  let hasta = document.getElementById('nov-hasta').value || equipoFecha;
+  if(ESTADOS_RANGO.indexOf(estadoSel) < 0 || hasta < equipoFecha) hasta = equipoFecha;
+  if(diasEntre(equipoFecha, hasta) + 1 > MAX_DIAS_RANGO){
+    const m = document.getElementById('nov-msg');
+    m.className = 'msg error'; m.textContent = 'Máximo ' + MAX_DIAS_RANGO + ' días de una vez.';
+    return;
+  }
   novBorrador[novTarget.dni] = {
     dni: novTarget.dni, id: novTarget.id,
     nombre: novTarget.nombre, turno: novTarget.turno,
-    estado: document.getElementById('nov-estado').value,
-    obs: String(document.getElementById('nov-obs').value || '').trim()
+    estado: estadoSel,
+    obs: String(document.getElementById('nov-obs').value || '').trim(),
+    hasta: hasta > equipoFecha ? hasta : ''
   };
   guardarBorradorLocal();
 
