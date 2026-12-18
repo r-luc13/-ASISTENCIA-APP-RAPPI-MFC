@@ -300,6 +300,11 @@
   .eq-aviso-txt{font-size:12px;color:var(--gris);margin-bottom:8px;line-height:1.4;}
   .eq-aviso-fila{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(0,0,0,.07);font-size:13px;font-weight:600;}
   .eq-aviso-fila button{border:0;background:var(--naranja);color:#fff;border-radius:8px;padding:6px 10px;font-weight:700;font-size:12px;cursor:pointer;white-space:nowrap;}
+  .nov-correo{background:#FFF4F0;border:1.5px solid #FFD2C2;border-radius:12px;padding:10px 12px;margin:-4px 0 14px;}
+  .nov-check{display:flex;align-items:center;gap:8px;font-weight:800;font-size:14px;color:var(--dark);cursor:pointer;}
+  .nov-check input{width:18px;height:18px;accent-color:var(--naranja);}
+  .nov-correo-a{font-size:12px;color:var(--gris);margin-top:6px;line-height:1.45;word-break:break-word;}
+  .eq-otro{color:var(--rojo);font-weight:700;}
   .eq-aviso-det{font-size:12px;color:var(--rojo);font-weight:700;white-space:nowrap;}
   .eq-hor{display:inline-block;margin:6px 0 2px;border:0;background:none;color:var(--naranja);font-weight:700;font-size:12px;padding:2px 0;cursor:pointer;}
   #bloqueo-sync{position:fixed;inset:0;background:rgba(10,10,10,0.94);display:none;
@@ -425,6 +430,12 @@
       <label class="nov-label" for="nov-hasta">¿Hasta qué día? (incluido)</label>
       <input id="nov-hasta" class="nov-input" type="date" onchange="pintarRangoNovedad()">
       <div id="nov-dias" style="font-size:13px;font-weight:600;color:var(--naranja);margin:-6px 0 14px"></div>
+    </div>
+    <!-- Solo para FALTA: avisar a RRHH por correo al cargar las novedades -->
+    <div id="nov-correo" class="nov-correo" style="display:none">
+      <label class="nov-check"><input type="checkbox" id="nov-correo-chk" checked> 📧 Enviar correo a RRHH</label>
+      <div class="nov-correo-a">Para: hrops.pe@rappi.com, cesar.leon@rappi.com<br>CC: e.rojas@rappi.com<br>
+        Asunto: <b id="nov-correo-asunto"></b></div>
     </div>
     <label class="nov-label" for="nov-obs">Observación (opcional)</label>
     <input id="nov-obs" class="nov-input" type="text" maxlength="120" placeholder="Ej: marcó pero el celular no tenía señal">
@@ -1812,7 +1823,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-12-13-b';
+const APP_VERSION = '2026-12-17-e';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -1984,7 +1995,8 @@ async function cargarLoteNovedades(){
       // Los dias siguientes van marcados "rango": el servidor solo los
       // registra si ese dia tienen turno en el horario.
       items.push({ dni: it.dni, id: it.id, nombre: it.nombre, turno: f === base ? it.turno : '',
-                   estado: it.estado, obs: it.obs, fecha: f, rango: f !== base });
+                   estado: it.estado, obs: it.obs, fecha: f, rango: f !== base,
+                   correo: !!it.correo && f === base });
     }
   });
   if(!items.length) return;
@@ -2005,6 +2017,10 @@ async function cargarLoteNovedades(){
     renderBarraLote();
     btn.disabled = false; btn.textContent = 'Cargar a novedades';
 
+    if(res.correosFallidos && res.correosFallidos.length){
+      alert('Las novedades se guardaron, pero NO salió el correo a RRHH de:\n\n' + res.correosFallidos.join('\n') +
+            '\n\nAvísales por otro medio o vuelve a registrar la falta más tarde.');
+    }
     if(res.fallidas && res.fallidas.length){
       mostrarToast('✓ ' + res.guardadas + ' cargadas · ' + res.fallidas.length + ' con problema', 'error');
       alert('No se pudieron cargar:\n\n' + res.fallidas.join('\n'));
@@ -2515,6 +2531,17 @@ function avisosEquipo(){
         '<button onclick="abrirHorarioDe(&quot;'+esc(f.dni)+'&quot;,&quot;'+esc(f.nombre)+'&quot;,&quot;'+esc(f.id||'')+'&quot;)">Programar turno</button></div>').join('') +
       '</div>';
   }
+  const otroT = [];
+  equipoGrupos.forEach(gr => gr.filas.forEach(f => { if(f.otroTurno && !novBorrador[f.dni]) otroT.push(f); }));
+  if(otroT.length){
+    html += '<div class="eq-aviso eq-aviso-sync"><div class="eq-aviso-tit">⚠ ' + otroT.length +
+      (otroT.length === 1 ? ' persona vino a un turno que no le tocaba' : ' personas vinieron a un turno que no les tocaba') +
+      '</div><div class="eq-aviso-txt">Si cambió de turno, corrígele el horario. Si no le correspondía venir, registra qué pasó.</div>' +
+      otroT.map(f => '<div class="eq-aviso-fila"><span>' + esc(f.nombre) + ' · turno ' + esc(f.turno) +
+        ' · entró ' + esc(String(f.entrada).substring(0,5)) + '</span>' +
+        '<button onclick="abrirHorarioDe(&quot;'+esc(f.dni)+'&quot;,&quot;'+esc(f.nombre)+'&quot;,&quot;'+esc(f.id||'')+'&quot;)">Cambiar horario</button></div>').join('') +
+      '</div>';
+  }
   if(equipoSinSync.length){
     html += '<div class="eq-aviso eq-aviso-sync"><div class="eq-aviso-tit">⟳ ' + equipoSinSync.length +
       (equipoSinSync.length === 1 ? ' teléfono con marcas sin sincronizar' : ' teléfonos con marcas sin sincronizar') +
@@ -2533,7 +2560,7 @@ function renderEquipo(){
   const soloPend = (equipoFiltro === 'pendientes');
 
   const grupos = equipoGrupos
-    .map(gr => ({ ...gr, filas: soloPend ? gr.filas.filter(f => RESUELTOS.indexOf(f.estado) < 0) : gr.filas }))
+    .map(gr => ({ ...gr, filas: soloPend ? gr.filas.filter(f => RESUELTOS.indexOf(f.estado) < 0 || f.otroTurno) : gr.filas }))
     .filter(gr => gr.filas.length > 0);
 
   const avisos = avisosEquipo();
@@ -2615,6 +2642,7 @@ function tarjetaPersona(f){
   let p = pillDe(f.estado === 'RESUELTO' ? (f.novedad || 'RESUELTO') : f.estado);
   // 3 de 4 marcas: asistió (el detalle dice cuál faltó)
   if(f.estado === 'OK' && /^Asisti/.test(f.detalle||'')) p = { c: p.c, t: 'ASISTIÓ' };
+  if(f.otroTurno) p = { c: 'malo', t: 'Otro turno' };
   let sub = f.turno ? ('Turno ' + esc(f.turno)) : 'Sin turno programado';
   if(f.tipo && f.tipo !== 'SIN ASIGNAR') sub += ' · ' + esc(f.tipo);
 
@@ -2629,7 +2657,7 @@ function tarjetaPersona(f){
   const lineaMarcas = marcas.length ? marcas.join('  ·  ') : 'Sin ninguna marca';
 
   // El boton solo grita cuando de verdad hay algo que resolver
-  const tranquilo = RESUELTOS.indexOf(f.estado) >= 0;
+  const tranquilo = RESUELTOS.indexOf(f.estado) >= 0 && !f.otroTurno;
   const marcado = novBorrador[f.dni];
   const d = esc(f.dni);
 
@@ -2640,6 +2668,7 @@ function tarjetaPersona(f){
     pie = '<div class="lote-listo" onclick="abrirModalNovedad(&quot;'+d+'&quot;)">' +
             '<span>Anotado: <b>' + esc(etiquetaEstado(marcado.estado)) + '</b>' +
               (marcado.hasta ? ' · hasta el ' + esc(fechaCorta(marcado.hasta)) : '') +
+              (marcado.correo ? ' · 📧 correo a RRHH' : '') +
               (marcado.obs ? ' · ' + esc(marcado.obs) : '') + '</span>' +
             '<button onclick="event.stopPropagation();quitarDelLote(&quot;'+d+'&quot;)">Quitar</button>' +
           '</div>';
@@ -2665,7 +2694,8 @@ function tarjetaPersona(f){
         (f.turno ? '🕑 Cambiar horario' : '🕑 Programar turno') + '</button>' +
       (f.estado === 'RESUELTO'
         ? '<div class="eq-detalle">'+(f.obs ? esc(f.obs)+' · ' : '')+'Resuelto por '+esc(f.por||'—')+'</div>'
-        : (f.detalle ? '<div class="eq-detalle">'+esc(f.detalle)+'</div>' : '')) +
+        : (f.otroTurno ? '<div class="eq-detalle eq-otro">⚠ '+esc(f.otroTurno)+'</div>'
+          : (f.detalle ? '<div class="eq-detalle">'+esc(f.detalle)+'</div>' : ''))) +
       pie +
     '</div>';
 }
@@ -2694,6 +2724,7 @@ function abrirModalNovedad(dni){
   if(yaMarcado) sel.value = yaMarcado.estado;
   document.getElementById('nov-obs').value = yaMarcado ? (yaMarcado.obs || '') : '';
   document.getElementById('nov-hasta').value = (yaMarcado && yaMarcado.hasta) || equipoFecha;
+  document.getElementById('nov-correo-chk').checked = yaMarcado ? (yaMarcado.correo !== false) : true;
   pintarRangoNovedad();
 
   const m = document.getElementById('nov-msg');
@@ -2719,11 +2750,16 @@ function pintarRangoNovedad(){
   const btn = document.getElementById('nov-guardar');
   const conRango = ESTADOS_RANGO.indexOf(est) >= 0;
   caja.style.display = conRango ? 'block' : 'none';
+  document.getElementById('nov-correo').style.display = (est === 'FALTA') ? 'block' : 'none';
+  if(novTarget) document.getElementById('nov-correo-asunto').textContent =
+    'Falta colaborador@ ' + String(novTarget.nombre||'').toUpperCase() + ' DNI ' + novTarget.dni;
   inp.min = equipoFecha;
   if(!inp.value || inp.value < equipoFecha) inp.value = equipoFecha;
   const n = conRango ? diasEntre(equipoFecha, inp.value) + 1 : 1;
+  const calendario = ['DESCANSO MÉDICO','VACACIONES','LUTO'].indexOf(est) >= 0;
   document.getElementById('nov-dias').textContent = n > 1
-    ? 'Del ' + fechaCorta(equipoFecha) + ' al ' + fechaCorta(inp.value) + ' · solo los días que tenga turno en el horario'
+    ? 'Del ' + fechaCorta(equipoFecha) + ' al ' + fechaCorta(inp.value) +
+      (calendario ? ' · ' + n + ' días calendario (todos, como el certificado)' : ' · solo los días que tenga turno en el horario')
     : 'Solo este día';
   btn.textContent = n > 1 ? 'Agregar hasta el ' + fechaCorta(inp.value) : 'Agregar a la lista';
 }
@@ -2754,7 +2790,8 @@ function guardarNovedad(){
     nombre: novTarget.nombre, turno: novTarget.turno,
     estado: estadoSel,
     obs: String(document.getElementById('nov-obs').value || '').trim(),
-    hasta: hasta > equipoFecha ? hasta : ''
+    hasta: hasta > equipoFecha ? hasta : '',
+    correo: estadoSel === 'FALTA' && document.getElementById('nov-correo-chk').checked
   };
   guardarBorradorLocal();
 
