@@ -304,6 +304,11 @@
   .nov-check{display:flex;align-items:center;gap:8px;font-weight:800;font-size:14px;color:var(--dark);cursor:pointer;}
   .nov-check input{width:18px;height:18px;accent-color:var(--naranja);}
   .nov-correo-a{font-size:12px;color:var(--gris);margin-top:6px;line-height:1.45;word-break:break-word;}
+  .correos-rrhh{background:#FFF4F0;border:1.5px solid #FFB9A3;border-radius:12px;padding:12px 14px;margin:0 0 12px;}
+  .correos-rrhh .eq-aviso-fila a.otra-app{background:none;color:var(--gris);padding:0;font-weight:600;font-size:11px;text-decoration:underline;}
+  .correos-rrhh .eq-aviso-fila a.gmail{background:var(--naranja);color:#fff;border-radius:8px;padding:7px 11px;font-weight:700;font-size:12px;text-decoration:none;white-space:nowrap;}
+  .correos-rrhh .eq-aviso-fila a.gmail.abierto{background:#fff;color:var(--verde);border:1.5px solid var(--verde);}
+  .correos-rrhh .cerrar{margin-top:8px;border:0;background:none;color:var(--gris);font-weight:700;font-size:12px;text-decoration:underline;cursor:pointer;padding:2px 0;}
   .eq-otro{color:var(--rojo);font-weight:700;}
   .eq-aviso-det{font-size:12px;color:var(--rojo);font-weight:700;white-space:nowrap;}
   .eq-hor{display:inline-block;margin:6px 0 2px;border:0;background:none;color:var(--naranja);font-weight:700;font-size:12px;padding:2px 0;cursor:pointer;}
@@ -433,8 +438,9 @@
     </div>
     <!-- Solo para FALTA: avisar a RRHH por correo al cargar las novedades -->
     <div id="nov-correo" class="nov-correo" style="display:none">
-      <label class="nov-check"><input type="checkbox" id="nov-correo-chk" checked> 📧 Enviar correo a RRHH</label>
-      <div class="nov-correo-a">Para: hrops.pe@rappi.com, cesar.leon@rappi.com<br>CC: e.rojas@rappi.com<br>
+      <label class="nov-check"><input type="checkbox" id="nov-correo-chk"> 📧 Preparar correo a RRHH</label>
+      <div class="nov-correo-a">Márcalo solo si quieres avisar a RRHH. Al cargar las novedades te queda el botón para abrirlo en <b>tu Gmail</b>, ya escrito: lo revisas y le das Enviar.<br>
+        Para: hrops.pe@rappi.com, cesar.leon@rappi.com<br>CC: e.rojas@rappi.com, richard.lucumber@rappi.com<br>
         Asunto: <b id="nov-correo-asunto"></b></div>
     </div>
     <label class="nov-label" for="nov-obs">Observación (opcional)</label>
@@ -1823,7 +1829,7 @@ function actualizarFotoReferencia(){
 
 /* Sello de versión. Si la app y el servidor no coinciden, el teléfono tiene
    guardada una copia vieja y hay que forzar la recarga. */
-const APP_VERSION = '2026-12-17-f';
+const APP_VERSION = '2026-12-18-b';
 
 /* Pregunta al Apps Script qué versión tiene, y avisa si no coinciden. */
 async function mostrarVersionServidor(){
@@ -1995,8 +2001,7 @@ async function cargarLoteNovedades(){
       // Los dias siguientes van marcados "rango": el servidor solo los
       // registra si ese dia tienen turno en el horario.
       items.push({ dni: it.dni, id: it.id, nombre: it.nombre, turno: f === base ? it.turno : '',
-                   estado: it.estado, obs: it.obs, fecha: f, rango: f !== base,
-                   correo: !!it.correo && f === base });
+                   estado: it.estado, obs: it.obs, fecha: f, rango: f !== base });
     }
   });
   if(!items.length) return;
@@ -2013,14 +2018,19 @@ async function cargarLoteNovedades(){
       btn.disabled = false; btn.textContent = 'Cargar a novedades';
       return;
     }
+    // Faltas con "Preparar correo": quedan listas para abrir desde el correo de
+    // quien registro (solo las que el servidor guardo de verdad)
+    const noGuardadas = (res.fallidas || []).join(' | ');
+    Object.keys(novBorrador).forEach(k => {
+      const it = novBorrador[k];
+      if(it.estado !== 'FALTA' || !it.correo) return;
+      if(noGuardadas.indexOf(String(it.nombre)) >= 0) return;
+      agregarCorreoPendiente({ dni: it.dni, nombre: it.nombre, turno: it.turno, fecha: base, obs: it.obs });
+    });
     borrarBorradorLocal();
     renderBarraLote();
     btn.disabled = false; btn.textContent = 'Cargar a novedades';
 
-    if(res.correosFallidos && res.correosFallidos.length){
-      alert('Las novedades se guardaron, pero NO salió el correo a RRHH de:\n\n' + res.correosFallidos.join('\n') +
-            '\n\nAvísales por otro medio o vuelve a registrar la falta más tarde.');
-    }
     if(res.fallidas && res.fallidas.length){
       mostrarToast('✓ ' + res.guardadas + ' cargadas · ' + res.fallidas.length + ' con problema', 'error');
       alert('No se pudieron cargar:\n\n' + res.fallidas.join('\n'));
@@ -2032,6 +2042,82 @@ async function cargarLoteNovedades(){
     mostrarToast('Sin conexión. Tus marcas siguen guardadas aquí.', 'error');
     btn.disabled = false; btn.textContent = 'Cargar a novedades';
   }
+}
+
+/* ── Correo de FALTA a RRHH ─────────────────────────────────────────
+   Sale del correo de quien registra la falta: la app abre su programa de
+   correo con todo escrito y la persona solo revisa y envia.
+   Richard va siempre en copia.                                          */
+const CORREO_RRHH_PARA = 'hrops.pe@rappi.com,cesar.leon@rappi.com';
+const CORREO_RRHH_CC   = 'e.rojas@rappi.com,richard.lucumber@rappi.com';
+const CLAVE_CORREOS    = 'rappi_correos_rrhh';
+
+function asuntoFalta(nombre, dni){
+  return 'FALTA ' + String(nombre||'').toUpperCase() + ' DNI ' + String(dni||'');
+}
+function cuerpoFalta(c){
+  const turno = c.turno && String(c.turno).toUpperCase() !== 'OFF' ? ' de ' + c.turno : '';
+  return 'Buenos días,\n\n' +
+    'Por medio del presente informo que el colaborador@ ' + String(c.nombre||'').toUpperCase() +
+    ' (DNI ' + c.dni + ') no asistió a su turno' + turno + ' el día ' + fechaCorta(c.fecha) + '.\n' +
+    (c.obs ? 'Observación: ' + c.obs + '\n' : '') +
+    'Quedamos a la espera de que presente la justificación correspondiente para coordinar ' +
+    'la recuperación de las horas en caso aplique.\n\n' +
+    'Saludos cordiales,\n' + (sesion ? sesion.nombre : '');
+}
+function linkCorreoFalta(c){
+  return 'mailto:' + CORREO_RRHH_PARA +
+    '?cc=' + encodeURIComponent(CORREO_RRHH_CC) +
+    '&subject=' + encodeURIComponent(asuntoFalta(c.nombre, c.dni)) +
+    '&body=' + encodeURIComponent(cuerpoFalta(c));
+}
+/* Abre directo la ventana de "Redactar" de Gmail, con todo lleno */
+function linkGmailFalta(c){
+  return 'https://mail.google.com/mail/?view=cm&fs=1' +
+    '&to=' + encodeURIComponent(CORREO_RRHH_PARA) +
+    '&cc=' + encodeURIComponent(CORREO_RRHH_CC) +
+    '&su=' + encodeURIComponent(asuntoFalta(c.nombre, c.dni)) +
+    '&body=' + encodeURIComponent(cuerpoFalta(c));
+}
+function leerCorreosPendientes(){
+  try{ return JSON.parse(localStorage.getItem(CLAVE_CORREOS) || '[]'); }catch(e){ return []; }
+}
+function guardarCorreosPendientes(l){
+  try{ localStorage.setItem(CLAVE_CORREOS, JSON.stringify(l)); }catch(e){}
+}
+function agregarCorreoPendiente(c){
+  const l = leerCorreosPendientes().filter(x => !(x.dni === c.dni && x.fecha === c.fecha));
+  l.push(Object.assign({ abierto:false }, c));
+  guardarCorreosPendientes(l);
+}
+function marcarCorreoAbierto(dni, fecha){
+  const l = leerCorreosPendientes();
+  l.forEach(x => { if(x.dni === dni && x.fecha === fecha) x.abierto = true; });
+  guardarCorreosPendientes(l);
+  setTimeout(renderEquipo, 300);
+}
+function cerrarCorreosPendientes(){
+  const l = leerCorreosPendientes();
+  const sinAbrir = l.filter(x => !x.abierto).length;
+  if(sinAbrir && !confirm('Hay ' + sinAbrir + (sinAbrir === 1 ? ' correo que no abriste' : ' correos que no abriste') +
+                          '. ¿Quitarlos de la lista igual?')) return;
+  guardarCorreosPendientes([]);
+  renderEquipo();
+}
+function avisoCorreosRRHH(){
+  const l = leerCorreosPendientes();
+  if(!l.length) return '';
+  return '<div class="correos-rrhh"><div class="eq-aviso-tit">📧 Correos de falta para RRHH</div>' +
+    '<div class="eq-aviso-txt">Toca <b>Abrir en Gmail</b>: se abre la ventana de Redactar con todo escrito, ' +
+      'revísalo y dale Enviar. Va con copia a e.rojas y richard.lucumber.</div>' +
+    l.map(c => {
+      const clic = ' onclick="marcarCorreoAbierto(&quot;' + esc(c.dni) + '&quot;,&quot;' + esc(c.fecha) + '&quot;)"';
+      return '<div class="eq-aviso-fila"><span>' + esc(c.nombre) + ' · ' + esc(fechaCorta(c.fecha)) +
+        '<br><a class="otra-app" href="' + esc(linkCorreoFalta(c)) + '"' + clic + '>usar otra app de correo</a></span>' +
+        '<a class="gmail' + (c.abierto ? ' abierto' : '') + '" href="' + esc(linkGmailFalta(c)) + '" target="_blank" rel="noopener"' + clic + '>' +
+        (c.abierto ? '✓ Abierto · otra vez' : 'Abrir en Gmail') + '</a></div>';
+    }).join('') +
+    '<button class="cerrar" onclick="cerrarCorreosPendientes()">Ya los envié, quitar de la lista</button></div>';
 }
 
 function esc(s){
@@ -2519,7 +2605,7 @@ function fechaCortaReporte(v){
    1) gente trabajando sin turno programado -> programarle el turno
    2) telefonos con marcas sin subir -> que abran la app con senal */
 function avisosEquipo(){
-  let html = '';
+  let html = avisoCorreosRRHH();
   const sinTurno = [];
   equipoGrupos.forEach(gr => { if(gr.turno === 'SIN TURNO ASIGNADO') gr.filas.forEach(f => sinTurno.push(f)); });
   if(sinTurno.length){
@@ -2724,7 +2810,7 @@ function abrirModalNovedad(dni){
   if(yaMarcado) sel.value = yaMarcado.estado;
   document.getElementById('nov-obs').value = yaMarcado ? (yaMarcado.obs || '') : '';
   document.getElementById('nov-hasta').value = (yaMarcado && yaMarcado.hasta) || equipoFecha;
-  document.getElementById('nov-correo-chk').checked = yaMarcado ? (yaMarcado.correo !== false) : true;
+  document.getElementById('nov-correo-chk').checked = !!(yaMarcado && yaMarcado.correo);   // apagado por defecto
   pintarRangoNovedad();
 
   const m = document.getElementById('nov-msg');
@@ -2752,7 +2838,7 @@ function pintarRangoNovedad(){
   caja.style.display = conRango ? 'block' : 'none';
   document.getElementById('nov-correo').style.display = (est === 'FALTA') ? 'block' : 'none';
   if(novTarget) document.getElementById('nov-correo-asunto').textContent =
-    'Falta colaborador@ ' + String(novTarget.nombre||'').toUpperCase() + ' DNI ' + novTarget.dni;
+    asuntoFalta(novTarget.nombre, novTarget.dni);
   inp.min = equipoFecha;
   if(!inp.value || inp.value < equipoFecha) inp.value = equipoFecha;
   const n = conRango ? diasEntre(equipoFecha, inp.value) + 1 : 1;
